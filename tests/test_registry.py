@@ -9,15 +9,12 @@ from httpx import AsyncClient, ASGITransport
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import base64
 import os
-
-os.environ["SUPELOCK_DB_PATH"] = ":memory:"
-
-from supelock_registry.main import app
-from supelock_registry.database import init_db
+import tempfile
+import supelock_registry.database as db_module
 
 
-def make_keypair() -> tuple[str, str]:
-    """Generate a fresh Ed25519 keypair, return (actor_id, base64_pubkey)."""
+def make_keypair() -> str:
+    """Generate a fresh Ed25519 keypair, return base64_pubkey."""
     private_key = Ed25519PrivateKey.generate()
     pub_bytes = private_key.public_key().public_bytes_raw()
     return base64.b64encode(pub_bytes).decode()
@@ -25,10 +22,27 @@ def make_keypair() -> tuple[str, str]:
 
 @pytest_asyncio.fixture
 async def client():
+    # Use a real temp file — aiosqlite :memory: doesn't share state across connections
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
+        tmp_path = f.name
+
+    # Point the database module at the temp file before the app uses it
+    db_module.DB_PATH = tmp_path
+
+    from supelock_registry.main import app
+    from supelock_registry.database import init_db
+
     await init_db()
+
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
+
+    # Cleanup temp db
+    try:
+        os.unlink(tmp_path)
+    except Exception:
+        pass
 
 
 @pytest.mark.asyncio
